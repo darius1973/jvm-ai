@@ -1,0 +1,29 @@
+package jvm.ai.project.model;
+
+
+public enum JvmEvent {
+
+    // Memory events
+    HEAP_USAGE_INCREASING,
+    HEAP_USAGE_CRITICAL,
+    ALLOCATION_RATE_HIGH,
+
+    // GC events
+    YOUNG_GC_FREQUENCY_HIGH,
+    OLD_GC_FREQUENCY_HIGH,
+    GC_PAUSE_INCREASING,
+    GC_OVERHEAD_CRITICAL,
+
+    // CPU events
+    CPU_USAGE_HIGH,
+    CPU_USAGE_CRITICAL,
+
+    // Application events
+    REQUEST_LATENCY_INCREASING,
+    REQUEST_ERRORS_INCREASING,
+    REQUEST_TIMEOUTS,
+
+    // Terminal events
+    OUT_OF_MEMORY_ERROR,
+    HEAP_EXHAUSTION_IMMINENT, PROCESS_UNAVAILABLE
+}
