@@ -5,7 +5,6 @@ import org.springframework.stereotype.Component;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 @Component
@@ -18,40 +17,36 @@ public class CpuStressSimulator {
     private ExecutorService executor;
 
     public synchronized void start() {
+
         if (running.get()) {
             return;
         }
 
+        int workers = Runtime.getRuntime().availableProcessors();
+
         running.set(true);
-        executor = Executors.newSingleThreadExecutor();
 
-        executor.submit(() -> {
-            long deadline = System.nanoTime()
-                    + TimeUnit.SECONDS.toNanos(15);
+        executor = Executors.newFixedThreadPool(workers);
 
-            long counter = 1;
+        for (int i = 0; i < workers; i++) {
 
-            try {
+            executor.submit(() -> {
+
+                long counter = 1;
+
                 while (running.get()
-                        && System.nanoTime() < deadline) {
+                        && !Thread.currentThread().isInterrupted()) {
 
                     result = (long) Math.sqrt(counter * 12345.678);
 
                     counter++;
                 }
-            } finally {
-                running.set(false);
-                synchronized (CpuStressSimulator.this) {
-                    if (executor != null) {
-                        executor.shutdown();
-                        executor = null;
-                    }
-                }
-            }
-        });
+            });
+        }
     }
 
     public synchronized void stop() {
+
         running.set(false);
 
         if (executor != null) {

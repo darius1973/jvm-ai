@@ -1,5 +1,7 @@
 package jvm.ai.project.scheduler;
 
+import jvm.ai.project.JvmDatasetGenerator;
+import jvm.ai.project.MarkovChainTrainer;
 import jvm.ai.project.MarkovPredictionEngine;
 import jvm.ai.project.detectors.JvmEventDetector;
 import jvm.ai.project.detectors.JvmStateDetector;
@@ -12,6 +14,8 @@ import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.nio.file.Path;
+import java.time.Instant;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -52,6 +56,9 @@ public class JvmMetricsScheduler {
 
             if (predictionEngine.isPresent()) {
                 processPrediction(snapshot);
+            } else {
+                log.info("Training mode - JVM snapshot collected at {}",
+                        snapshot.timestamp());
             }
 
             olderSnapshot = previousSnapshot;
@@ -116,11 +123,13 @@ public class JvmMetricsScheduler {
 
     private void handleCollectionFailure(Exception exception) {
 
+        Instant unavailableAt = Instant.now();
+
         olderSnapshot = null;
         previousSnapshot = null;
 
         if (predictionEngine.isEmpty()) {
-            stopMonitoring(exception);
+            completeTraining(unavailableAt, exception);
             return;
         }
 
@@ -128,16 +137,64 @@ public class JvmMetricsScheduler {
                 exception.toString());
     }
 
-    private void stopMonitoring(Exception exception) {
+    private void completeTraining(
+            Instant unavailableAt,
+            Exception exception
+    ) {
 
         log.warn("JVM metrics collection failed: {}",
                 exception.toString());
 
-        log.info("Stopping monitoring session: {}",
+        log.info("Completing training session: {}",
                 monitoringSessionId);
 
-        log.info("Closing monitoring application");
+        int exitCode = 0;
 
-        SpringApplication.exit(applicationContext, () -> 0);
+        try {
+            Path dataDirectory = Path.of("data", "experiments");
+            Path modelFile = Path.of("data", "models", "markov-model.csv");
+
+            log.info("Generating classified dataset");
+
+            Path datasetFile = new JvmDatasetGenerator().generate(
+                    dataDirectory,
+                    monitoringSessionId,
+                    Optional.of(unavailableAt)
+            );
+
+            log.info("Training Markov model");
+
+            MarkovChainTrainer trainer = new MarkovChainTrainer();
+
+            double[][] probabilities = trainer.train(datasetFile);
+
+            trainer.print(probabilities);
+            trainer.save(probabilities, modelFile);
+
+            log.info("""
+
+                ================ JVM TRAINING COMPLETED ================
+                Training session   : {}
+                Raw dataset        : {}
+                Classified dataset : {}
+                Trained model      : {}
+                ========================================================
+                """,
+                    monitoringSessionId,
+                    dataDirectory.resolve(monitoringSessionId + ".csv"),
+                    datasetFile,
+                    modelFile
+            );
+
+        } catch (Exception trainingException) {
+            exitCode = 1;
+            log.error("Training failed", trainingException);
+
+        } finally {
+            log.info("Closing monitoring application");
+
+            int finalExitCode = exitCode;
+            SpringApplication.exit(applicationContext, () -> finalExitCode);
+        }
     }
 }
