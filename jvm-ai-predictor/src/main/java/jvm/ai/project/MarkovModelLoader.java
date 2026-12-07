@@ -3,7 +3,6 @@ package jvm.ai.project;
 
 import jvm.ai.project.model.JvmState;
 import jvm.ai.project.model.MarkovModel;
-import jvm.ai.project.model.Prediction;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -111,30 +110,4 @@ public class MarkovModelLoader {
         );
     }
 
-    public static void main(String[] args) throws IOException {
-
-        if (args.length != 1) {
-            throw new IllegalArgumentException(
-                    "Usage: MarkovModelLoader <modelFile>");
-        }
-
-        MarkovModelLoader loader = new MarkovModelLoader();
-
-        MarkovModel model = loader.load(
-                Path.of(args[0]),
-                Duration.ofSeconds(5)
-        );
-
-        MarkovPredictionEngine engine =
-                new MarkovPredictionEngine(
-                        model,
-                        Duration.ofMinutes(5),
-                        0.30
-                );
-
-        Prediction prediction = engine.predict(JvmState.IMMINENT_RESOURCE_EXHAUSTION);
-
-        System.out.println("Current state: " + JvmState.IMMINENT_RESOURCE_EXHAUSTION);
-        System.out.println("Prediction: " + prediction);
-    }
 }

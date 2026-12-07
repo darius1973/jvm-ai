@@ -15,11 +15,38 @@ public class MarkovChainTrainer {
     private static final JvmState[] STATES =
             JvmState.values();
 
-    public double[][] train(Path datasetFile)
-            throws IOException {
+    public double[][] train(Path datasetPath) throws IOException {
 
         long[][] counts =
                 new long[STATES.length][STATES.length];
+
+        if (Files.isDirectory(datasetPath)) {
+
+            try (var files = Files.list(datasetPath)) {
+
+                for (Path datasetFile : files
+                        .filter(Files::isRegularFile)
+                        .filter(path -> path.toString().endsWith(".csv"))
+                        .sorted()
+                        .toList()) {
+
+                    accumulateTransitions(datasetFile, counts);
+                }
+            }
+
+        } else {
+            accumulateTransitions(datasetPath, counts);
+        }
+
+        return calculateProbabilities(counts);
+    }
+
+    private void accumulateTransitions(
+            Path datasetFile,
+            long[][] counts
+    ) throws IOException {
+
+        System.out.println("Training from: " + datasetFile);
 
         try (BufferedReader reader =
                      Files.newBufferedReader(datasetFile)) {
@@ -28,7 +55,7 @@ public class MarkovChainTrainer {
 
             if (header == null || !header.endsWith(",state")) {
                 throw new IllegalArgumentException(
-                        "Invalid classified dataset"
+                        "Invalid classified dataset: " + datasetFile
                 );
             }
 
@@ -51,8 +78,6 @@ public class MarkovChainTrainer {
                 previous = current;
             }
         }
-
-        return calculateProbabilities(counts);
     }
 
     private JvmState extractState(String line) {

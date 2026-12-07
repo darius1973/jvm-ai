@@ -67,8 +67,7 @@ public class MonitoringApp {
 
         return new MarkovPredictionEngine(
                 model,
-                Duration.ofMinutes(5),
-                0.30
+                Duration.ofMinutes(5)
         );
     }
 }

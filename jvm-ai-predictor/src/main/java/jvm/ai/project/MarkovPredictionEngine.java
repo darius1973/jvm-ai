@@ -5,36 +5,29 @@ import jvm.ai.project.model.MarkovModel;
 import jvm.ai.project.model.Prediction;
 import jvm.ai.project.model.PredictionType;
 
-import java.util.EnumSet;
-import java.util.Optional;
+import java.util.*;
 
 import java.time.Duration;
-import java.util.Set;
-import java.util.StringJoiner;
 
 public class MarkovPredictionEngine {
 
     private final MarkovModel model;
     private final Duration predictionWindow;
-    private final double incidentThreshold;
 
     private static final double FAILURE_HORIZON_THRESHOLD = 0.90;
 
         public MarkovPredictionEngine(
                 MarkovModel model,
-                Duration predictionWindow,
-                double incidentThreshold
+                Duration predictionWindow
         ) {
             if (model == null || predictionWindow == null
-                    || predictionWindow.isZero() || predictionWindow.isNegative()
-                    || !Double.isFinite(incidentThreshold)
-                    || incidentThreshold < 0.0 || incidentThreshold > 1.0) {
+                    || predictionWindow.isZero() || predictionWindow.isNegative()) {
                 throw new IllegalArgumentException("Invalid prediction configuration");
             }
 
             this.model = model;
             this.predictionWindow = predictionWindow;
-            this.incidentThreshold = incidentThreshold;
+
 
             if (predictionWindow.toNanos() % model.sampleInterval().toNanos() != 0) {
                 throw new IllegalArgumentException(
@@ -86,19 +79,31 @@ public class MarkovPredictionEngine {
         double outageProbability =
                 probabilities[JvmState.OUTAGE.ordinal()];
 
-        PredictionType type =
-                outageProbability >= incidentThreshold
-                        ? PredictionType.INCIDENT_EXPECTED
-                        : PredictionType.HEALTHY;
-
         return new Prediction(
                 outageProbability,
-                type,
+                classifyRisk(outageProbability),
                 predictionWindow,
                 failureHorizon,
                 calculateExpectedDuration(currentState),
-                predictEvolution(currentState)
+                predictEvolution(currentState, steps)
         );
+    }
+
+    private PredictionType classifyRisk(double probability) {
+
+        if (probability >= 0.70) {
+            return PredictionType.HIGH_RISK;
+        }
+
+        if (probability >= 0.30) {
+            return PredictionType.HIGH_RISK;
+        }
+
+        if (probability >= 0.10) {
+            return PredictionType.MODERATE_RISK;
+        }
+
+        return PredictionType.LOW_RISK;
     }
 
     private Optional<Duration> calculateExpectedDuration(
@@ -162,39 +167,72 @@ public class MarkovPredictionEngine {
         return next;
     }
 
-    private String predictEvolution(JvmState currentState) {
+    private String predictEvolution(JvmState currentState, int steps) {
+
+        JvmState[] states = JvmState.values();
+        int n = states.length;
+        int outage = JvmState.OUTAGE.ordinal();
+
+        double[][] best = new double[steps + 1][n];
+        int[][] previous = new int[steps + 1][n];
+
+        for (int[] row : previous) {
+            Arrays.fill(row, -1);
+        }
+
+        best[0][currentState.ordinal()] = 1.0;
+
+        for (int step = 1; step <= steps; step++) {
+
+            for (JvmState from : states) {
+                for (JvmState to : states) {
+
+                    double probability =
+                            best[step - 1][from.ordinal()]
+                                    * model.transitions()
+                                    .get(from).get(to);
+
+                    if (probability > best[step][to.ordinal()]) {
+
+                        best[step][to.ordinal()] = probability;
+
+                        previous[step][to.ordinal()] =
+                                from.ordinal();
+                    }
+                }
+            }
+        }
+
+        if (best[steps][outage] == 0.0) {
+            return "No failure path found within prediction window";
+        }
+
+        List<JvmState> path = new ArrayList<>();
+
+        int state = outage;
+
+        for (int step = steps; step >= 0; step--) {
+
+            path.add(states[state]);
+
+            if (step > 0) {
+                state = previous[step][state];
+            }
+        }
+
+        Collections.reverse(path);
+
         StringJoiner evolution = new StringJoiner(" -> ");
-        Set<JvmState> visited = EnumSet.noneOf(JvmState.class);
 
-        while (visited.add(currentState)) {
-            evolution.add(currentState.name());
+        JvmState lastState = null;
 
-            if (currentState == JvmState.OUTAGE) {
-                break;
+        for (JvmState nextState : path) {
+
+            if (nextState != lastState) {
+                evolution.add(nextState.name());
             }
 
-            JvmState nextState = null;
-            double highestProbability = 0.0;
-
-            for (JvmState state : JvmState.values()) {
-                if (visited.contains(state)) {
-                    continue;
-                }
-
-                double probability = model.transitions()
-                        .get(currentState).get(state);
-
-                if (probability > highestProbability) {
-                    highestProbability = probability;
-                    nextState = state;
-                }
-            }
-
-            if (nextState == null) {
-                break;
-            }
-
-            currentState = nextState;
+            lastState = nextState;
         }
 
         return evolution.toString();

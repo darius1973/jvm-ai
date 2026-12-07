@@ -11,6 +11,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.SpringApplication;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -20,6 +21,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import jvm.ai.project.SnapshotRepository;
+import org.springframework.web.server.ResponseStatusException;
 
 @Slf4j
 @Component
@@ -39,9 +41,26 @@ public class JvmMetricsScheduler {
     private JvmSnapshot olderSnapshot;
     private JvmSnapshot previousSnapshot;
 
+    private boolean trainingCompleted;
+
+    public synchronized void finishTraining() {
+
+        if (predictionEngine.isPresent()) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Application is running in prediction mode"
+            );
+        }
+
+        completeTraining(Optional.empty());
+    }
+
     @Scheduled(fixedRate = 5000)
     public void collectMetrics() {
 
+        if (trainingCompleted) {
+            return;
+        }
         JvmSnapshot snapshot;
 
         try {
@@ -95,7 +114,8 @@ public class JvmMetricsScheduler {
         log.info("Detected JVM events: {}", events);
         log.info("Prediction: {}", prediction);
 
-        if (prediction.type() == PredictionType.INCIDENT_EXPECTED) {
+        if (prediction.type() == PredictionType.HIGH_RISK
+                || prediction.type() == PredictionType.CRITICAL_RISK)  {
             log.warn("""
 
             ================ JVM FAILURE PREDICTION ================
@@ -123,13 +143,15 @@ public class JvmMetricsScheduler {
 
     private void handleCollectionFailure(Exception exception) {
 
-        Instant unavailableAt = Instant.now();
-
         olderSnapshot = null;
         previousSnapshot = null;
 
         if (predictionEngine.isEmpty()) {
-            completeTraining(unavailableAt, exception);
+
+            log.warn("JVM metrics collection failed: {}",
+                    exception.toString());
+
+            completeTraining(Optional.of(Instant.now()));
             return;
         }
 
@@ -137,17 +159,13 @@ public class JvmMetricsScheduler {
                 exception.toString());
     }
 
-    private void completeTraining(
-            Instant unavailableAt,
-            Exception exception
-    ) {
+    private void completeTraining(Optional<Instant> unavailableAt) {
 
-        log.warn("JVM metrics collection failed: {}",
-                exception.toString());
-
-        log.info("Completing training session: {}",
-                monitoringSessionId);
-
+        if (trainingCompleted) {
+            return;
+        }
+        trainingCompleted = true;
+        log.info("Completing training session: {}", monitoringSessionId);
         int exitCode = 0;
 
         try {
@@ -159,14 +177,16 @@ public class JvmMetricsScheduler {
             Path datasetFile = new JvmDatasetGenerator().generate(
                     dataDirectory,
                     monitoringSessionId,
-                    Optional.of(unavailableAt)
+                    unavailableAt
             );
 
-            log.info("Training Markov model");
+            log.info("Training cumulative Markov model");
 
             MarkovChainTrainer trainer = new MarkovChainTrainer();
 
-            double[][] probabilities = trainer.train(datasetFile);
+            double[][] probabilities = trainer.train(
+                    dataDirectory.resolve("classified")
+            );
 
             trainer.print(probabilities);
             trainer.save(probabilities, modelFile);
@@ -175,26 +195,35 @@ public class JvmMetricsScheduler {
 
                 ================ JVM TRAINING COMPLETED ================
                 Training session   : {}
+                Completion reason  : {}
                 Raw dataset        : {}
                 Classified dataset : {}
                 Trained model      : {}
                 ========================================================
                 """,
                     monitoringSessionId,
+                    unavailableAt.isPresent()
+                            ? "PROCESS_UNAVAILABLE"
+                            : "NORMAL_COMPLETION",
                     dataDirectory.resolve(monitoringSessionId + ".csv"),
                     datasetFile,
                     modelFile
             );
 
-        } catch (Exception trainingException) {
+        } catch (Exception exception) {
             exitCode = 1;
-            log.error("Training failed", trainingException);
+            log.error("Training failed", exception);
 
         } finally {
-            log.info("Closing monitoring application");
 
             int finalExitCode = exitCode;
-            SpringApplication.exit(applicationContext, () -> finalExitCode);
+            log.info("Closing monitoring application");
+            new Thread(() ->
+                    SpringApplication.exit(
+                            applicationContext,
+                            () -> finalExitCode
+                    )
+            ).start();
         }
     }
 }

@@ -8,6 +8,7 @@ import jvm.ai.project.detectors.JvmStateDetector;
 import jvm.ai.project.model.JvmEvent;
 import jvm.ai.project.model.JvmSnapshot;
 import jvm.ai.project.model.JvmState;
+import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -18,22 +19,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
+@Slf4j
 public class JvmDatasetGenerator {
-
-    public static void main(String[] args) throws Exception {
-
-        if (args.length != 2) {
-            throw new IllegalArgumentException(
-                    "Usage: JvmDatasetGenerator <dataDirectory> <experimentId>"
-            );
-        }
-
-        new JvmDatasetGenerator().generate(
-                Path.of(args[0]),
-                UUID.fromString(args[1]),
-                Optional.empty()
-        );
-    }
 
     public Path generate(
             Path dataDirectory,
@@ -119,13 +106,10 @@ public class JvmDatasetGenerator {
             );
         }
 
-        System.out.println("Snapshots read: " + snapshots.size());
-        System.out.println("Snapshots classified: "
-                + (snapshots.size() - 1));
-        System.out.println("Terminal outage recorded: "
-                + unavailableAt.isPresent());
-        System.out.println("Dataset generated: "
-                + outputFile.toAbsolutePath());
+        log.info("Snapshots read: {}", snapshots.size());
+        log.info("Snapshots classified: {}", snapshots.size() - 1);
+        log.info("Terminal outage recorded: {}", unavailableAt.isPresent());
+        log.info("Dataset generated: {}", outputFile.toAbsolutePath());
 
         return outputFile;
     }
