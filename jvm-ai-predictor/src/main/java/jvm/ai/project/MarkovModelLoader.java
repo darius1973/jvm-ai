@@ -1,6 +1,5 @@
 package jvm.ai.project;
 
-
 import jvm.ai.project.model.JvmState;
 import jvm.ai.project.model.MarkovModel;
 
@@ -9,9 +8,10 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.EnumMap;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
-import java.util.StringJoiner;
 
 public class MarkovModelLoader {
 
@@ -25,29 +25,33 @@ public class MarkovModelLoader {
                 || sampleInterval.isNegative()) {
 
             throw new IllegalArgumentException(
-                    "Invalid sample interval");
+                    "Invalid sample interval"
+            );
         }
 
-        JvmState[] states = JvmState.values();
-
         Map<JvmState, Map<JvmState, Double>> transitions =
-                new EnumMap<>(JvmState.class);
+                new LinkedHashMap<>();
 
         try (BufferedReader reader =
                      Files.newBufferedReader(modelFile)) {
 
-            StringJoiner expectedHeader = new StringJoiner(",");
-            expectedHeader.add("state");
-
-            for (JvmState state : states) {
-                expectedHeader.add(state.name());
-            }
-
             String header = reader.readLine();
 
-            if (!expectedHeader.toString().equals(header)) {
+            if (header == null || !header.startsWith("state,")) {
                 throw new IllegalArgumentException(
-                        "Invalid Markov model header");
+                        "Invalid Markov model header"
+                );
+            }
+
+            List<JvmState> states = Arrays.stream(header.split(",", -1))
+                    .skip(1)
+                    .map(JvmState::new)
+                    .toList();
+
+            if (states.stream().distinct().count() != states.size()) {
+                throw new IllegalArgumentException(
+                        "Duplicate states in Markov model header"
+                );
             }
 
             for (JvmState from : states) {
@@ -56,24 +60,25 @@ public class MarkovModelLoader {
 
                 if (line == null) {
                     throw new IllegalArgumentException(
-                            "Incomplete transition matrix");
+                            "Incomplete transition matrix"
+                    );
                 }
 
                 String[] values = line.split(",", -1);
 
-                if (values.length != states.length + 1
+                if (values.length != states.size() + 1
                         || !values[0].equals(from.name())) {
 
                     throw new IllegalArgumentException(
-                            "Invalid model row: " + line);
+                            "Invalid model row: " + line
+                    );
                 }
 
-                Map<JvmState, Double> row =
-                        new EnumMap<>(JvmState.class);
+                Map<JvmState, Double> row = new LinkedHashMap<>();
 
                 double sum = 0.0;
 
-                for (int i = 0; i < states.length; i++) {
+                for (int i = 0; i < states.size(); i++) {
 
                     double probability =
                             Double.parseDouble(values[i + 1]);
@@ -83,16 +88,18 @@ public class MarkovModelLoader {
                             || probability > 1.0) {
 
                         throw new IllegalArgumentException(
-                                "Invalid transition probability");
+                                "Invalid transition probability"
+                        );
                     }
 
-                    row.put(states[i], probability);
+                    row.put(states.get(i), probability);
                     sum += probability;
                 }
 
                 if (Math.abs(sum - 1.0) > 1e-9) {
                     throw new IllegalArgumentException(
-                            "Invalid probability sum for " + from);
+                            "Invalid probability sum for " + from.name()
+                    );
                 }
 
                 transitions.put(from, Map.copyOf(row));
@@ -100,7 +107,8 @@ public class MarkovModelLoader {
 
             if (reader.readLine() != null) {
                 throw new IllegalArgumentException(
-                        "Unexpected extra model rows");
+                        "Unexpected extra model rows"
+                );
             }
         }
 
@@ -109,5 +117,4 @@ public class MarkovModelLoader {
                 sampleInterval
         );
     }
-
 }

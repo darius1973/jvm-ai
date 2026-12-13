@@ -1,6 +1,7 @@
 package jvm.ai.project;
 
 
+import jvm.ai.project.config.JvmAiConfiguration;
 import jvm.ai.project.model.JvmState;
 
 import java.io.BufferedReader;
@@ -10,15 +11,33 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.StringJoiner;
 
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
+import jvm.ai.project.model.StateDefinition;
+import lombok.extern.slf4j.Slf4j;
+
+@Slf4j
 public class MarkovChainTrainer {
 
-    private static final JvmState[] STATES =
-            JvmState.values();
+    private final List<JvmState> states;
+    private final Set<JvmState> absorbingStates;
+
+    public MarkovChainTrainer(JvmAiConfiguration configuration) {
+
+        this.states = configuration.states().stream()
+                .map(StateDefinition::name)
+                .toList();
+
+        this.absorbingStates = configuration.states().stream()
+                .filter(StateDefinition::absorbing)
+                .map(StateDefinition::name)
+                .collect(Collectors.toUnmodifiableSet());
+    }
 
     public double[][] train(Path datasetPath) throws IOException {
 
-        long[][] counts =
-                new long[STATES.length][STATES.length];
+        var counts = new long[states.size()][states.size()];
 
         if (Files.isDirectory(datasetPath)) {
 
@@ -46,7 +65,7 @@ public class MarkovChainTrainer {
             long[][] counts
     ) throws IOException {
 
-        System.out.println("Training from: " + datasetFile);
+        log.info("Training from: {}", datasetFile);
 
         try (BufferedReader reader =
                      Files.newBufferedReader(datasetFile)) {
@@ -70,9 +89,10 @@ public class MarkovChainTrainer {
 
                 JvmState current = extractState(line);
 
+                int currentIndex = indexOf(current);
+
                 if (previous != null) {
-                    counts[previous.ordinal()]
-                            [current.ordinal()]++;
+                    counts[indexOf(previous)][currentIndex]++;
                 }
 
                 previous = current;
@@ -87,44 +107,50 @@ public class MarkovChainTrainer {
                 .replace("\"", "")
                 .trim();
 
-        return JvmState.valueOf(value);
+        return new JvmState(value);
     }
 
-    private double[][] calculateProbabilities(
-            long[][] counts
-    ) {
+    private int indexOf(JvmState state) {
 
-        double[][] probabilities =
-                new double[STATES.length][STATES.length];
+        int index = states.indexOf(state);
 
-        for (int i = 0; i < STATES.length; i++) {
+        if (index < 0) {
+            throw new IllegalArgumentException(
+                    "Unknown JVM state: " + state.name()
+            );
+        }
 
-            // OUTAGE is an absorbing state.
-            if (STATES[i] == JvmState.OUTAGE) {
+        return index;
+    }
+
+    private double[][] calculateProbabilities(long[][] counts) {
+
+        var probabilities =
+                new double[states.size()][states.size()];
+
+        for (int i = 0; i < states.size(); i++) {
+
+            if (absorbingStates.contains(states.get(i))) {
                 probabilities[i][i] = 1.0;
                 continue;
             }
 
             long total = 0;
 
-            for (int j = 0; j < STATES.length; j++) {
+            for (int j = 0; j < states.size(); j++) {
                 total += counts[i][j];
             }
 
-            // No observed outgoing transitions.
             if (total == 0) {
+
                 probabilities[i][i] = 1.0;
 
-                System.out.println(
-                        "No outgoing transitions observed for: "
-                                + STATES[i]
-                );
+                log.info("No outgoing transitions observed for: {}", states.get(i).name());
 
                 continue;
             }
 
-            for (int j = 0; j < STATES.length; j++) {
-
+            for (int j = 0; j < states.size(); j++) {
                 probabilities[i][j] =
                         (double) counts[i][j] / total;
             }
@@ -148,22 +174,20 @@ public class MarkovChainTrainer {
             StringJoiner header = new StringJoiner(",");
             header.add("state");
 
-            for (JvmState state : STATES) {
+            for (JvmState state : states) {
                 header.add(state.name());
             }
 
             writer.write(header.toString());
             writer.newLine();
 
-            for (int i = 0; i < STATES.length; i++) {
+            for (int i = 0; i < states.size(); i++) {
 
                 StringJoiner row = new StringJoiner(",");
-                row.add(STATES[i].name());
+                row.add(states.get(i).name());
 
-                for (int j = 0; j < STATES.length; j++) {
-                    row.add(
-                            Double.toString(probabilities[i][j])
-                    );
+                for (int j = 0; j < states.size(); j++) {
+                    row.add(Double.toString(probabilities[i][j]));
                 }
 
                 writer.write(row.toString());
@@ -174,57 +198,20 @@ public class MarkovChainTrainer {
 
     public void print(double[][] probabilities) {
 
-        for (int i = 0; i < STATES.length; i++) {
+        for (int i = 0; i < states.size(); i++) {
 
-            for (int j = 0; j < STATES.length; j++) {
+            for (int j = 0; j < states.size(); j++) {
 
                 if (probabilities[i][j] > 0) {
 
                     System.out.printf(
                             "%s -> %s : %.4f%n",
-                            STATES[i],
-                            STATES[j],
+                            states.get(i).name(),
+                            states.get(j).name(),
                             probabilities[i][j]
                     );
                 }
             }
         }
-    }
-
-    public static void main(String[] args)
-            throws IOException {
-
-        if (args.length != 2) {
-            throw new IllegalArgumentException(
-                    "Usage: MarkovChainTrainer " +
-                            "<datasetFile> <modelFile>"
-            );
-        }
-
-        Path datasetFile = Path.of(args[0]);
-        Path modelFile = Path.of(args[1]);
-
-        if (datasetFile.toAbsolutePath().normalize()
-                .equals(modelFile.toAbsolutePath().normalize())) {
-
-            throw new IllegalArgumentException(
-                    "Dataset and model files must be different"
-            );
-        }
-
-        MarkovChainTrainer trainer =
-                new MarkovChainTrainer();
-
-        double[][] probabilities =
-                trainer.train(datasetFile);
-
-        trainer.print(probabilities);
-
-        trainer.save(probabilities, modelFile);
-
-        System.out.println(
-                "Markov model saved to: "
-                        + modelFile.toAbsolutePath()
-        );
     }
 }

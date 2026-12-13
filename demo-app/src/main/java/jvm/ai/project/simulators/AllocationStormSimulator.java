@@ -21,14 +21,11 @@ public class AllocationStormSimulator {
         if (running.get()) {
             return;
         }
-
         running.set(true);
         executor = Executors.newSingleThreadExecutor();
-
         executor.submit(() -> {
             long deadline = System.nanoTime()
-                    + TimeUnit.SECONDS.toNanos(10);
-
+                    + TimeUnit.SECONDS.toNanos(180);
             long counter = 0;
 
             try {

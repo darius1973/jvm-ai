@@ -1,0 +1,79 @@
+jvm-ai:
+  detection:
+    # Memory
+    heapUsageIncreasingRatio: 0.05
+    heapUsageCriticalRatio: 0.95
+    heapUsageImminentRatio: 0.85
+
+    # Garbage collection
+    youngGcFrequencyHighPerSecond: 5.0
+    oldGcFrequencyHighPerSecond: 1.0
+    gcPauseIncreasingMillisPerSecond: 200.0
+    gcOverheadCriticalRatio: 0.30
+
+    # CPU
+    cpuUsageCriticalRatio: 0.95
+    cpuUsageHighRatio: 0.80
+
+    # Application
+    requestLatencyIncreasingMillis: 100.0
+    errorRateIncreasing: 0.05
+
+  states:
+    - name: OUTAGE
+      priority: 100
+      absorbing: true
+      events:
+        - OUT_OF_MEMORY_ERROR
+        - PROCESS_UNAVAILABLE
+
+    - name: RESOURCE_EXHAUSTION
+      priority: 90
+      events:
+        - HEAP_USAGE_CRITICAL
+
+    - name: IMMINENT_RESOURCE_EXHAUSTION
+      priority: 80
+      events:
+        - HEAP_EXHAUSTION_IMMINENT
+
+    - name: DEGRADED
+      priority: 70
+      events:
+        - REQUEST_LATENCY_INCREASING
+        - REQUEST_ERRORS_INCREASING
+        - REQUEST_TIMEOUTS
+
+    - name: GC_PRESSURE
+      priority: 60
+      events:
+        - GC_OVERHEAD_CRITICAL
+        - GC_PAUSE_INCREASING
+        - YOUNG_GC_FREQUENCY_HIGH
+        - OLD_GC_FREQUENCY_HIGH
+
+    - name: CPU_PRESSURE
+      priority: 50
+      events:
+        - CPU_USAGE_CRITICAL
+        - CPU_USAGE_HIGH
+
+    - name: ALLOCATION_PRESSURE
+      priority: 40
+      events:
+        - ALLOCATION_RATE_HIGH
+
+    - name: NORMAL
+      priority: 0
+      default-state: true
+      events: []
+
+  prediction:
+    window: PT5M
+    failure-state: OUTAGE
+    failure-horizon-threshold: 0.90
+
+    risk-thresholds:
+      moderate: 0.10
+      high: 0.30
+      critical: 0.70

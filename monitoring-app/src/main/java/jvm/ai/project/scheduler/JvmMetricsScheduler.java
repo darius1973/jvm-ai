@@ -3,6 +3,7 @@ package jvm.ai.project.scheduler;
 import jvm.ai.project.JvmDatasetGenerator;
 import jvm.ai.project.MarkovChainTrainer;
 import jvm.ai.project.MarkovPredictionEngine;
+import jvm.ai.project.config.JvmAiConfiguration;
 import jvm.ai.project.detectors.JvmEventDetector;
 import jvm.ai.project.detectors.JvmStateDetector;
 import jvm.ai.project.jvm.ai.collector.MicrometerJvmMetricsCollector;
@@ -31,6 +32,8 @@ public class JvmMetricsScheduler {
     private final MicrometerJvmMetricsCollector metricsCollector;
     private final SnapshotRepository snapshotRepository;
     private final ConfigurableApplicationContext applicationContext;
+
+    private final JvmAiConfiguration configuration;
 
     private final JvmEventDetector eventDetector;
     private final JvmStateDetector stateDetector;
@@ -102,9 +105,14 @@ public class JvmMetricsScheduler {
 
         JvmState currentState = stateDetector.detect(events);
 
-        log.info("Current JVM state: {}", currentState);
+        log.info("Current JVM state: {}", currentState.name());
 
-        if (currentState == JvmState.NORMAL) {
+        boolean isDefaultState = configuration.states().stream()
+                .anyMatch(definition ->
+                        definition.defaultState()
+                                && definition.name().equals(currentState));
+
+        if (isDefaultState) {
             return;
         }
 
@@ -115,24 +123,28 @@ public class JvmMetricsScheduler {
         log.info("Prediction: {}", prediction);
 
         if (prediction.type() == PredictionType.HIGH_RISK
-                || prediction.type() == PredictionType.CRITICAL_RISK)  {
+                || prediction.type() == PredictionType.CRITICAL_RISK) {
+
             log.warn("""
 
             ================ JVM FAILURE PREDICTION ================
-            Current state                            : {}
-            Failure probability within ({} min)      : {}%
-            Average predicted time to failure        : {}
-            90% failure horizon                      : {}
-            Decision                                 : {}
-            Predicted evolution                      : {}
+            Current state                       : {}
+            Failure probability within ({})     : {}%
+            Average predicted time to failure   : {}
+            {}% failure horizon                 : {}
+            Risk level                          : {}
+            Most likely failure path            : {}
             ========================================================
             """,
-                    currentState,
-                    prediction.predictionWindow().toMinutes(),
+                    currentState.name(),
+                    prediction.predictionWindow(),
                     String.format("%.4f", prediction.probability() * 100),
                     prediction.expectedDuration()
-                            .map(duration -> Math.round(duration.toMillis() / 1000.0) + " seconds")
+                            .map(duration -> Math.round(
+                                    duration.toMillis() / 1000.0
+                            ) + " seconds")
                             .orElse("Unavailable"),
+                    configuration.prediction().failureHorizonThreshold() * 100,
                     prediction.failureHorizon()
                             .map(duration -> duration.toSeconds() + " seconds")
                             .orElse("Not reached"),
@@ -174,7 +186,7 @@ public class JvmMetricsScheduler {
 
             log.info("Generating classified dataset");
 
-            Path datasetFile = new JvmDatasetGenerator().generate(
+            Path datasetFile = new JvmDatasetGenerator(configuration).generate(
                     dataDirectory,
                     monitoringSessionId,
                     unavailableAt
@@ -182,7 +194,7 @@ public class JvmMetricsScheduler {
 
             log.info("Training cumulative Markov model");
 
-            MarkovChainTrainer trainer = new MarkovChainTrainer();
+            MarkovChainTrainer trainer = new MarkovChainTrainer(configuration);
 
             double[][] probabilities = trainer.train(
                     dataDirectory.resolve("classified")

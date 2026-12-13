@@ -1,19 +1,14 @@
 package jvm.ai.project.model;
 
 
-public enum JvmState {
+public record JvmState(String name) {
 
-    NORMAL,
+    public JvmState {
+        if (name == null || name.isBlank()) {
+            throw new IllegalArgumentException(
+                    "State name cannot be empty"
+            );
+        }
+    }
 
-    ALLOCATION_PRESSURE,
-
-    GC_PRESSURE,
-
-    CPU_PRESSURE,
-
-    RESOURCE_EXHAUSTION,
-
-    DEGRADED,
-
-    IMMINENT_RESOURCE_EXHAUSTION, OUTAGE
 }

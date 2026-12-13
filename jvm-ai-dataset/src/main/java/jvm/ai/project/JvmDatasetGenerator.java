@@ -1,7 +1,7 @@
 package jvm.ai.project;
 
 
-import jvm.ai.project.config.JvmDetectionConfig;
+import jvm.ai.project.config.JvmAiConfiguration;
 import jvm.ai.project.dataset.JvmDatasetWriter;
 import jvm.ai.project.detectors.JvmEventDetector;
 import jvm.ai.project.detectors.JvmStateDetector;
@@ -22,6 +22,14 @@ import java.util.UUID;
 @Slf4j
 public class JvmDatasetGenerator {
 
+    private final JvmEventDetector eventDetector;
+    private final JvmStateDetector stateDetector;
+
+    public JvmDatasetGenerator(JvmAiConfiguration configuration) {
+        this.eventDetector = new JvmEventDetector(configuration.detection());
+        this.stateDetector = new JvmStateDetector(configuration.states());
+    }
+
     public Path generate(
             Path dataDirectory,
             UUID experimentId,
@@ -39,15 +47,6 @@ public class JvmDatasetGenerator {
                     "At least two snapshots are required"
             );
         }
-
-        JvmDetectionConfig config =
-                JvmDetectionConfig.defaults();
-
-        JvmEventDetector eventDetector =
-                new JvmEventDetector(config);
-
-        JvmStateDetector stateDetector =
-                new JvmStateDetector();
 
         Path outputFile = dataDirectory
                 .resolve("classified")
@@ -81,6 +80,7 @@ public class JvmDatasetGenerator {
         }
 
         if (unavailableAt.isPresent()) {
+
             JvmSnapshot unavailableSnapshot = new JvmSnapshot(
                     unavailableAt.get(),
                     Double.NaN,

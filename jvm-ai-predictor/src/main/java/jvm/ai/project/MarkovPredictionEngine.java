@@ -1,61 +1,168 @@
 package jvm.ai.project;
 
+import jvm.ai.project.config.PredictionConfig;
+import jvm.ai.project.config.RiskThresholds;
 import jvm.ai.project.model.JvmState;
 import jvm.ai.project.model.MarkovModel;
 import jvm.ai.project.model.Prediction;
 import jvm.ai.project.model.PredictionType;
 
-import java.util.*;
-
 import java.time.Duration;
+import java.util.*;
 
 public class MarkovPredictionEngine {
 
     private final MarkovModel model;
-    private final Duration predictionWindow;
+    private final PredictionConfig config;
 
-    private static final double FAILURE_HORIZON_THRESHOLD = 0.90;
+    private final List<JvmState> states;
+    private final Map<JvmState, Integer> stateIndices;
 
-        public MarkovPredictionEngine(
-                MarkovModel model,
-                Duration predictionWindow
-        ) {
-            if (model == null || predictionWindow == null
-                    || predictionWindow.isZero() || predictionWindow.isNegative()) {
-                throw new IllegalArgumentException("Invalid prediction configuration");
-            }
+    private final JvmState failureState;
+    private final int failureIndex;
+    private final int steps;
 
-            this.model = model;
-            this.predictionWindow = predictionWindow;
+    public MarkovPredictionEngine(
+            MarkovModel model,
+            PredictionConfig config
+    ) {
 
+        this.model = Objects.requireNonNull(model);
+        this.config = Objects.requireNonNull(config);
 
-            if (predictionWindow.toNanos() % model.sampleInterval().toNanos() != 0) {
-                throw new IllegalArgumentException(
-                        "Prediction window must be divisible by sample interval"
-                );
-            }
+        this.states = model.transitions().keySet().stream()
+                .sorted(Comparator.comparing(JvmState::name))
+                .toList();
+
+        this.stateIndices = new HashMap<>();
+
+        for (int i = 0; i < states.size(); i++) {
+            stateIndices.put(states.get(i), i);
         }
 
-    public Prediction predict(JvmState currentState) {
+        this.failureState = config.failureState();
+        this.failureIndex = indexOf(failureState);
 
-        if (currentState == null) {
+        Duration sampleInterval = model.sampleInterval();
+
+        if (sampleInterval == null
+                || sampleInterval.isZero()
+                || sampleInterval.isNegative()) {
+
             throw new IllegalArgumentException(
-                    "Current state cannot be null"
+                    "Sample interval must be positive"
             );
         }
 
-        int steps = Math.toIntExact(
-                predictionWindow.toNanos()
-                        / model.sampleInterval().toNanos()
+        if (config.window().toNanos()
+                % sampleInterval.toNanos() != 0) {
+
+            throw new IllegalArgumentException(
+                    "Prediction window must be divisible by sample interval"
+            );
+        }
+
+        this.steps = Math.toIntExact(
+                config.window().toNanos()
+                        / sampleInterval.toNanos()
         );
 
-        double[] probabilities =
-                new double[JvmState.values().length];
+        validateTransitionMatrix();
+        validateFailureState();
+    }
 
-        probabilities[currentState.ordinal()] = 1.0;
+    private int indexOf(JvmState state) {
+
+        Integer index = stateIndices.get(state);
+
+        if (index == null) {
+            throw new IllegalArgumentException(
+                    "Unknown JVM state: " + state
+            );
+        }
+
+        return index;
+    }
+
+    private void validateTransitionMatrix() {
+
+        for (JvmState from : states) {
+
+            Map<JvmState, Double> transitions =
+                    model.transitions().get(from);
+
+            if (transitions == null
+                    || !transitions.keySet().equals(stateIndices.keySet())) {
+
+                throw new IllegalArgumentException(
+                        "Incomplete transition row for state: "
+                                + from.name()
+                );
+            }
+
+            double sum = 0.0;
+
+            for (JvmState to : states) {
+
+                Double probability = transitions.get(to);
+
+                if (probability == null
+                        || !Double.isFinite(probability)
+                        || probability < 0.0
+                        || probability > 1.0) {
+
+                    throw new IllegalArgumentException(
+                            "Invalid transition probability: "
+                                    + from.name() + " -> " + to.name()
+                    );
+                }
+
+                sum += probability;
+            }
+
+            if (Math.abs(sum - 1.0) > 1e-9) {
+
+                throw new IllegalArgumentException(
+                        "Transition probabilities must sum to 1: "
+                                + from.name()
+                );
+            }
+        }
+    }
+
+    private void validateFailureState() {
+
+        Map<JvmState, Double> transitions =
+                model.transitions().get(failureState);
+
+        for (JvmState state : states) {
+
+            double expected =
+                    state.equals(failureState) ? 1.0 : 0.0;
+
+            if (transitions.get(state) != expected) {
+
+                throw new IllegalArgumentException(
+                        "Failure state must be absorbing: "
+                                + failureState.name()
+                );
+            }
+        }
+    }
+
+    public Prediction predict(JvmState currentState) {
+
+        Objects.requireNonNull(
+                currentState,
+                "Current state cannot be null"
+        );
+
+        double[] probabilities = new double[states.size()];
+
+        probabilities[indexOf(currentState)] = 1.0;
 
         Optional<Duration> failureHorizon =
-                currentState == JvmState.OUTAGE
+                currentState.equals(failureState)
                         ? Optional.of(Duration.ZERO)
                         : Optional.empty();
 
@@ -64,11 +171,12 @@ public class MarkovPredictionEngine {
             probabilities =
                     calculateNextDistribution(probabilities);
 
-            double outageProbability =
-                    probabilities[JvmState.OUTAGE.ordinal()];
+            double failureProbability =
+                    probabilities[failureIndex];
 
             if (failureHorizon.isEmpty()
-                    && outageProbability >= FAILURE_HORIZON_THRESHOLD) {
+                    && failureProbability
+                    >= config.failureHorizonThreshold()) {
 
                 failureHorizon = Optional.of(
                         model.sampleInterval().multipliedBy(step)
@@ -76,13 +184,13 @@ public class MarkovPredictionEngine {
             }
         }
 
-        double outageProbability =
-                probabilities[JvmState.OUTAGE.ordinal()];
+        double failureProbability =
+                probabilities[failureIndex];
 
         return new Prediction(
-                outageProbability,
-                classifyRisk(outageProbability),
-                predictionWindow,
+                failureProbability,
+                classifyRisk(failureProbability),
+                config.window(),
                 failureHorizon,
                 calculateExpectedDuration(currentState),
                 predictEvolution(currentState, steps)
@@ -91,15 +199,17 @@ public class MarkovPredictionEngine {
 
     private PredictionType classifyRisk(double probability) {
 
-        if (probability >= 0.70) {
+        RiskThresholds thresholds = config.riskThresholds();
+
+        if (probability >= thresholds.critical()) {
+            return PredictionType.CRITICAL_RISK;
+        }
+
+        if (probability >= thresholds.high()) {
             return PredictionType.HIGH_RISK;
         }
 
-        if (probability >= 0.30) {
-            return PredictionType.HIGH_RISK;
-        }
-
-        if (probability >= 0.10) {
+        if (probability >= thresholds.moderate()) {
             return PredictionType.MODERATE_RISK;
         }
 
@@ -109,14 +219,14 @@ public class MarkovPredictionEngine {
     private Optional<Duration> calculateExpectedDuration(
             JvmState currentState
     ) {
-        if (currentState == JvmState.OUTAGE) {
+
+        if (currentState.equals(failureState)) {
             return Optional.of(Duration.ZERO);
         }
 
-        double[] probabilities =
-                new double[JvmState.values().length];
+        double[] probabilities = new double[states.size()];
 
-        probabilities[currentState.ordinal()] = 1.0;
+        probabilities[indexOf(currentState)] = 1.0;
 
         double expectedSteps = 0.0;
 
@@ -127,7 +237,7 @@ public class MarkovPredictionEngine {
 
             double survivalProbability = Math.max(
                     0.0,
-                    1.0 - probabilities[JvmState.OUTAGE.ordinal()]
+                    1.0 - probabilities[failureIndex]
             );
 
             if (survivalProbability < tolerance) {
@@ -152,26 +262,33 @@ public class MarkovPredictionEngine {
     }
 
     private double[] calculateNextDistribution(double[] current) {
-        double[] next = new double[JvmState.values().length];
 
-        for (JvmState from : JvmState.values()) {
-            for (JvmState to : JvmState.values()) {
+        double[] next = new double[states.size()];
+
+        for (int from = 0; from < states.size(); from++) {
+
+            Map<JvmState, Double> transitions =
+                    model.transitions().get(states.get(from));
+
+            for (int to = 0; to < states.size(); to++) {
+
                 double transitionProbability =
-                        model.transitions().get(from).get(to);
+                        transitions.get(states.get(to));
 
-                next[to.ordinal()] +=
-                        current[from.ordinal()] * transitionProbability;
+                next[to] +=
+                        current[from] * transitionProbability;
             }
         }
 
         return next;
     }
 
-    private String predictEvolution(JvmState currentState, int steps) {
+    private String predictEvolution(
+            JvmState currentState,
+            int steps
+    ) {
 
-        JvmState[] states = JvmState.values();
-        int n = states.length;
-        int outage = JvmState.OUTAGE.ordinal();
+        int n = states.size();
 
         double[][] best = new double[steps + 1][n];
         int[][] previous = new int[steps + 1][n];
@@ -180,40 +297,42 @@ public class MarkovPredictionEngine {
             Arrays.fill(row, -1);
         }
 
-        best[0][currentState.ordinal()] = 1.0;
+        best[0][indexOf(currentState)] = 1.0;
 
         for (int step = 1; step <= steps; step++) {
 
-            for (JvmState from : states) {
-                for (JvmState to : states) {
+            for (int from = 0; from < n; from++) {
+
+                Map<JvmState, Double> transitions =
+                        model.transitions().get(states.get(from));
+
+                for (int to = 0; to < n; to++) {
 
                     double probability =
-                            best[step - 1][from.ordinal()]
-                                    * model.transitions()
-                                    .get(from).get(to);
+                            best[step - 1][from]
+                                    * transitions.get(states.get(to));
 
-                    if (probability > best[step][to.ordinal()]) {
+                    if (probability > best[step][to]) {
 
-                        best[step][to.ordinal()] = probability;
-
-                        previous[step][to.ordinal()] =
-                                from.ordinal();
+                        best[step][to] = probability;
+                        previous[step][to] = from;
                     }
                 }
             }
         }
 
-        if (best[steps][outage] == 0.0) {
+        if (best[steps][failureIndex] == 0.0) {
+
             return "No failure path found within prediction window";
         }
 
         List<JvmState> path = new ArrayList<>();
 
-        int state = outage;
+        int state = failureIndex;
 
         for (int step = steps; step >= 0; step--) {
 
-            path.add(states[state]);
+            path.add(states.get(state));
 
             if (step > 0) {
                 state = previous[step][state];
@@ -228,7 +347,7 @@ public class MarkovPredictionEngine {
 
         for (JvmState nextState : path) {
 
-            if (nextState != lastState) {
+            if (!nextState.equals(lastState)) {
                 evolution.add(nextState.name());
             }
 

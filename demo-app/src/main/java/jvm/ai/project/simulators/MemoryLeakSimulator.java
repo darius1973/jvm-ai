@@ -25,7 +25,6 @@ public class MemoryLeakSimulator {
         if (executor != null && !executor.isShutdown()) {
             return;
         }
-
         executor = Executors.newSingleThreadScheduledExecutor();
 
         executor.scheduleAtFixedRate(() -> {
