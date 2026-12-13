@@ -25,7 +25,7 @@
         <dependency>
             <groupId>io.micrometer</groupId>
             <artifactId>micrometer-core</artifactId>
-            <version>1.15.4</version>
+            <version>${micrometer.version}</version>
         </dependency>
     </dependencies>
 
